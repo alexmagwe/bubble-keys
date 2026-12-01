@@ -34,6 +34,9 @@ class Droplet(val def: KeyDef) {
     /** Direction to the light, from this key's centre (unit vector). Set once at layout. */
     var lightX = 0f; var lightY = -1f
 
+    /** How far the top leans toward where the finger landed, in pixels at full squash. */
+    var leanPx = 2f
+
     val scaleX get() = 1f + SQUASH_X * s
     val scaleY get() = 1f - SQUASH_Y * s
 
@@ -97,7 +100,7 @@ class Droplet(val def: KeyDef) {
             val len = hypot(x, y).coerceAtLeast(1e-3f)
             val m = minAB * d[i]
             x += x / len * m; y += y / len * m
-            x = x * sx + lean * s * 1.8f * ((pivotY - y) / h)
+            x = x * sx + lean * s * leanPx * ((pivotY - y) / h)
             y = pivotY + (y - pivotY) * sy
             px[i] = cx + x; py[i] = cy + y
         }

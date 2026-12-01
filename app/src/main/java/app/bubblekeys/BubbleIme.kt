@@ -92,7 +92,9 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
                 val now = SystemClock.uptimeMillis()
                 shift = when {
                     shift == Shift.LOCK -> Shift.OFF
-                    shift == Shift.ONE && now - lastShiftTap < 350 -> Shift.LOCK   // double tap locks capitals
+                    // a double tap locks capitals, whatever the first tap did (auto-capitals may have
+                    // already turned shift on, so the first tap turned it off)
+                    now - lastShiftTap < 350 -> Shift.LOCK
                     shift == Shift.ONE -> Shift.OFF
                     else -> Shift.ONE
                 }

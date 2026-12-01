@@ -47,6 +47,8 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     private var rows: List<RowDef> = Layouts.rows(page, offerSwitch)
     private var keys: List<Droplet> = emptyList()
     private var rimShaders: Map<Droplet, Shader> = emptyMap()
+    private var labels: Map<Droplet, KeyLabel> = emptyMap()
+    private var labelSizes: Map<Droplet, Float> = emptyMap()
     private var rowBands: List<Triple<Float, Float, List<Droplet>>> = emptyList()
     private var bg: Bitmap? = null
 
@@ -71,7 +73,14 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
             if (width > 0) layoutKeys(width)
             requestLayout()
         }
+        relabel()
         invalidate()
+    }
+
+    /** Labels change only with shift, page or the field's enter action, never per frame. */
+    private fun relabel() {
+        labels = keys.associateWith { labelFor(it.def) }
+        labelSizes = keys.associateWith { labelSize(it) }
     }
 
     // ---------------------------------------------------------------- layout
@@ -111,9 +120,11 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         for (k in all) {
             val lx = lightX - k.cx; val ly = lightY - k.cy; val l = hypot(lx, ly)
             k.lightX = lx / l; k.lightY = ly / l
+            k.leanPx = 1.8f * dp
         }
         keys = all; rowBands = bands
         rimShaders = all.associateWith { painter.rimShaderFor(it) }
+        relabel()
     }
 
     private fun buildBackground(w: Int, h: Int): Bitmap? {
@@ -147,7 +158,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     /** The bubble that rises above a held letter, showing it large. */
-    private class Preview(val drop: Droplet, val key: Droplet, val rim: Shader, val born: Long, var poppedAt: Long = 0L)
+    private class Preview(val drop: Droplet, val key: Droplet, val rim: Shader, val label: KeyLabel, val born: Long, var poppedAt: Long = 0L)
     private var preview: Preview? = null
     private val previewLayer = Paint()
 
@@ -175,7 +186,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         }
         if (ripples.isNotEmpty()) animating = true
 
-        for (k in keys) painter.draw(c, k, rimShaders.getValue(k), labelFor(k.def), labelSize(k))
+        for (k in keys) painter.draw(c, k, rimShaders.getValue(k), labels.getValue(k), labelSizes.getValue(k))
 
         preview?.let { pv ->
             if (drawPreview(c, pv, ms, dt)) animating = true else preview = null
@@ -201,7 +212,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         c.scale(scale, scale, d.cx, d.cy + d.h / 2f)
         val layered = alpha < 1f
         if (layered) { previewLayer.alpha = (alpha * 255).toInt(); c.saveLayer(null, previewLayer) }
-        painter.draw(c, d, pv.rim, labelFor(d.def), 32 * dp)
+        painter.draw(c, d, pv.rim, pv.label, 32 * dp)
         if (layered) c.restore()
         c.restore()
         return true
@@ -220,7 +231,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     private fun labelSize(k: Droplet): Float = when {
         k.def.kind == Kind.CHAR && k.h < 36 * dp -> 17 * dp
         k.def.kind == Kind.CHAR -> 23 * dp
-        labelFor(k.def) is KeyLabel.Icon -> 20 * dp
+        labels[k] is KeyLabel.Icon -> 20 * dp
         else -> 14 * dp
     }
 
@@ -307,10 +318,10 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
             w = pw; h = ph
             cx = k.cx.coerceIn(pw / 2f + 4 * dp, width - pw / 2f - 4 * dp)
             cy = k.cy - k.h / 2f - 8 * dp - ph / 2f
-            lightX = k.lightX; lightY = k.lightY
+            lightX = k.lightX; lightY = k.lightY; leanPx = k.leanPx
             stir(-5f)                         // it arrives stretched and settles
         }
-        preview = Preview(d, k, painter.rimShaderFor(d), SystemClock.uptimeMillis())
+        preview = Preview(d, k, painter.rimShaderFor(d), labelFor(k.def), SystemClock.uptimeMillis())
     }
 
     override fun onDetachedFromWindow() {
