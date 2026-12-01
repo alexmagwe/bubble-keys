@@ -1,0 +1,329 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Water Keys</title>
+<style>
+  html,body { margin:0; }
+  .wrap { max-width:412px; margin:0 auto; }
+  canvas { display:block; width:100%; touch-action:none; border-radius:26px; }
+  #hero { margin-top:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="kb"></canvas>
+  <canvas id="hero"></canvas>
+</div>
+<script>
+// A keyboard of real water drops. Each key is a dome of water: a height field whose normal bends
+// the background through it (refraction, per colour channel), reflects a soft sky (fresnel), throws
+// a sharp sun highlight, focuses light into a caustic, and casts a shadow. The shape is the same
+// soft-body as before: a squash spring plus rim waves, sent to the shader as a few harmonics.
+// This maps to an AGSL RuntimeShader on Android 13+.
+
+const MAX_KEYS = 44, RIM_N = 48, HARM = 6;
+
+// ---------------------------------------------------------------- layout + physics (as before)
+const LAYOUT = [
+  { h: 42, keys: "1234567890".split("").map(c => ({ c })) },
+  { h: 56, keys: "qwertyuiop".split("").map(c => ({ c })) },
+  { h: 56, keys: "asdfghjkl".split("").map(c => ({ c })), inset: true },
+  { h: 56, keys: [{ c: "⇧", w: 1.45, fn: 1 }, ..."zxcvbnm".split("").map(c => ({ c })), { c: "⌫", w: 1.45, fn: 1 }] },
+  { h: 56, keys: [{ c: "?123", w: 1.45, fn: 1 }, { c: "," }, { c: " ", w: 4.9, fn: 1 }, { c: "." }, { c: "↵", w: 1.45, fn: 1 }] },
+];
+function makeKeys(W, top) {
+  const pad = 4, gap = 6, keys = []; let y = top;
+  const ten = (W - pad * 2 - gap * 9) / 10;
+  for (const row of LAYOUT) {
+    const units = row.keys.reduce((s, k) => s + (k.w || 1), 0);
+    const unit = row.inset ? ten : (W - pad * 2 - gap * (row.keys.length - 1)) / units;
+    let x = row.inset ? (W - (unit * units + gap * (row.keys.length - 1))) / 2 : pad;
+    for (const k of row.keys) { const w = unit * (k.w || 1); keys.push(newKey(k, x + w / 2, y + row.h / 2, w, row.h - 10)); x += w + gap; }
+    y += row.h;
+  }
+  return { keys, height: y + 10 };
+}
+function newKey(def, cx, cy, w, h) {
+  return { ...def, cx, cy, w, h, s: 0, sv: 0, down: false, d: new Float32Array(RIM_N), v: new Float32Array(RIM_N), dent: new Float32Array(RIM_N), lean: 0 };
+}
+function step(k, h) {
+  const [K, C, T] = k.down ? [760, 30, 1] : [330, 6.8, 0];
+  k.sv += (-K * (k.s - T) - C * k.sv) * h; k.s += k.sv * h;
+  const d = k.d, v = k.v;
+  for (let i = 0; i < RIM_N; i++) {
+    const l = d[(i + RIM_N - 1) % RIM_N], r = d[(i + 1) % RIM_N];
+    let f = -520 * d[i] + 2600 * (l + r - 2 * d[i]) - 9 * v[i];
+    if (k.down) f -= 95 * k.dent[i];
+    v[i] += f * h;
+  }
+  for (let i = 0; i < RIM_N; i++) d[i] += v[i] * h;
+}
+function press(k, tx, ty) {
+  k.down = true;
+  const a = Math.atan2((ty - k.cy) / k.h, (tx - k.cx) / k.w);
+  for (let i = 0; i < RIM_N; i++) {
+    const da = Math.abs(((i / RIM_N) * Math.PI * 2 - a + Math.PI * 3) % (Math.PI * 2) - Math.PI) / 0.55;
+    k.dent[i] = Math.exp(-da * da); k.v[i] -= 2.6 * k.dent[i];
+  }
+  k.lean = Math.max(-1, Math.min(1, (tx - k.cx) / (k.w / 2))); k.sv += 7;
+}
+function release(k) { k.down = false; for (let i = 0; i < RIM_N; i++) k.v[i] += 3.2 * k.dent[i]; }
+function harmonics(k, out, o) {      // rim shape -> Fourier coefficients (k = 0..HARM)
+  for (let m = 0; m <= HARM; m++) {
+    let c = 0, s = 0;
+    for (let i = 0; i < RIM_N; i++) { const t = (i / RIM_N) * Math.PI * 2; c += k.d[i] * Math.cos(m * t); s += k.d[i] * Math.sin(m * t); }
+    out[o + m * 2] = c * (m ? 2 : 1) / RIM_N; out[o + m * 2 + 1] = s * 2 / RIM_N;
+  }
+}
+
+// ---------------------------------------------------------------- the world behind the glass
+function paintBackground(c, W, H, seed) {
+  const g = c.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#0d2036"); g.addColorStop(0.55, "#081626"); g.addColorStop(1, "#040b15");
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  let r = seed; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+  // soft out-of-focus lights: what the drops bend and magnify
+  const hues = [[90, 170, 255], [60, 220, 230], [150, 120, 255], [255, 255, 255], [70, 140, 255]];
+  for (let i = 0; i < 26; i++) {
+    const x = rnd() * W, y = rnd() * H, rad = 18 + rnd() * 70, [R, G, B] = hues[Math.floor(rnd() * hues.length)], a = 0.10 + rnd() * 0.20;
+    const bg = c.createRadialGradient(x, y, 0, x, y, rad);
+    bg.addColorStop(0, `rgba(${R},${G},${B},${a})`); bg.addColorStop(0.7, `rgba(${R},${G},${B},${a * 0.6})`); bg.addColorStop(1, `rgba(${R},${G},${B},0)`);
+    c.fillStyle = bg; c.beginPath(); c.arc(x, y, rad, 0, 7); c.fill();
+  }
+  // fine streaks of light, like a wet window
+  for (let i = 0; i < 40; i++) {
+    const x = rnd() * W, y = rnd() * H, len = 20 + rnd() * 90;
+    const lg = c.createLinearGradient(x, y, x + len * 0.3, y + len);
+    lg.addColorStop(0, "rgba(160,210,255,0)"); lg.addColorStop(0.5, `rgba(160,210,255,${0.05 + rnd() * 0.07})`); lg.addColorStop(1, "rgba(160,210,255,0)");
+    c.strokeStyle = lg; c.lineWidth = 0.6 + rnd(); c.beginPath(); c.moveTo(x, y); c.lineTo(x + len * 0.3, y + len); c.stroke();
+  }
+  // tiny condensation beads
+  for (let i = 0; i < 220; i++) {
+    const x = rnd() * W, y = rnd() * H, s = 0.5 + rnd() ** 3 * 2.4;
+    c.fillStyle = "rgba(0,5,14,0.40)"; c.beginPath(); c.ellipse(x, y + s * 0.4, s, s * 0.9, 0, 0, 7); c.fill();
+    c.fillStyle = "rgba(170,220,255,0.10)"; c.beginPath(); c.ellipse(x, y, s, s * 0.9, 0, 0, 7); c.fill();
+    c.fillStyle = "rgba(255,255,255,0.55)"; c.beginPath(); c.arc(x - s * 0.35, y - s * 0.35, s * 0.22, 0, 7); c.fill();
+  }
+}
+function paintLabels(c, keys, scale) {
+  c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = "#fff";
+  for (const k of keys) {
+    const fnText = k.fn && k.c.length > 1;
+    const size = (fnText ? 14 : k.h < 36 ? 17 : k.fn ? 21 : 24) * scale;
+    c.font = `${fnText ? 600 : 500} ${size}px system-ui, -apple-system, Roboto, sans-serif`;
+    c.fillText(k.c, k.cx, k.cy + (k.fn ? 0 : 1));
+  }
+}
+
+// ---------------------------------------------------------------- shader
+const FRAG = `
+precision highp float;
+uniform sampler2D uBg, uLabel;
+uniform vec2 uRes;            // canvas size in css px
+uniform vec4 uA[${MAX_KEYS}];  // cx, cy, half w, half h
+uniform vec4 uB[${MAX_KEYS}];  // squash s, lean, harmonic c0, unused
+uniform vec4 uH[${MAX_KEYS * 3}]; // c1,s1,c2,s2 | c3,s3,c4,s4 | c5,s5,c6,s6
+uniform int uN;
+uniform vec2 uLight;          // direction toward the light, in screen space (y down)
+varying vec2 vPx;
+
+vec4 A; vec4 B; vec4 H0; vec4 H1; vec4 H2;
+
+// signed distance to the deformed drop, in px (negative inside)
+float sdf(vec2 p) {
+  vec2 q = p - A.xy;
+  float a = A.z, b = A.w, s = B.x;
+  float sx = 1.0 + 0.15 * s, sy = 1.0 - 0.24 * s;
+  float y0 = b + (q.y - b) / sy;                                   // squash pivots on the base
+  float x0 = (q.x - B.y * s * 1.8 * ((b - y0) / (2.0 * b))) / sx;  // lean toward the finger
+  vec2 u = vec2(x0, y0);
+  float r = min(a, b) * 0.66;
+  vec2 e = abs(u) - vec2(a - r, b - r);
+  float d = length(max(e, 0.0)) + min(max(e.x, e.y), 0.0) - r;
+  float t = atan(u.y / b, u.x / a);
+  float w = B.z + H0.x * cos(t) + H0.y * sin(t) + H0.z * cos(2.0*t) + H0.w * sin(2.0*t)
+          + H1.x * cos(3.0*t) + H1.y * sin(3.0*t) + H1.z * cos(4.0*t) + H1.w * sin(4.0*t)
+          + H2.x * cos(5.0*t) + H2.y * sin(5.0*t) + H2.z * cos(6.0*t) + H2.w * sin(6.0*t);
+  return d - min(a, b) * w;
+}
+
+vec3 bg(vec2 px) { return texture2D(uBg, clamp(px / uRes, 0.001, 0.999)).rgb; }
+
+// what the surface reflects: a dark room with a bright softbox up and to the left
+vec3 env(vec3 r) {
+  vec3 sky = mix(vec3(0.02, 0.05, 0.10), vec3(0.35, 0.55, 0.80), smoothstep(-0.1, 0.9, -r.y));
+  // a window: crisp-edged, so its reflection curves round the dome like on a real drop
+  vec3 box = normalize(vec3(uLight * 0.9, 0.55));
+  float c = dot(r, box);
+  sky += vec3(1.0, 0.99, 0.97) * smoothstep(0.80, 0.83, c) * 0.9;
+  sky += vec3(0.6, 0.8, 1.0) * pow(max(c, 0.0), 6.0) * 0.35;
+  return sky;
+}
+
+void main() {
+  vec2 p = vPx;
+  vec3 col = bg(p);
+
+  // nearest key (by a cheap box distance)
+  int best = -1; float bd = 1e9;
+  for (int i = 0; i < ${MAX_KEYS}; i++) {
+    if (i >= uN) break;
+    vec4 a = uA[i];
+    vec2 e = abs(p - a.xy) - a.zw;
+    float d = length(max(e, 0.0)) + min(max(e.x, e.y), 0.0);
+    if (d < bd) { bd = d; best = i; }
+  }
+  if (best < 0 || bd > 26.0) { gl_FragColor = vec4(col, 1.0); return; }
+  for (int i = 0; i < ${MAX_KEYS}; i++) {
+    if (i == best) { A = uA[i]; B = uB[i]; H0 = uH[i*3]; H1 = uH[i*3+1]; H2 = uH[i*3+2]; }
+  }
+
+  float a = A.z, b = A.w, m = min(a, b), sq = max(B.x, 0.0);
+  vec2 L = normalize(uLight);
+
+  // ---- on the ground: soft shadow thrown away from the light, and a caustic of focused light inside it
+  float ds = sdf(p + L * 5.0 - vec2(0.0, 5.0));
+  float shadow = 1.0 - smoothstep(-6.0, 10.0, ds);
+  col *= 1.0 - 0.55 * shadow;
+  vec2 cpos = A.xy - L * a * 0.30 + vec2(0.0, b * 0.75);
+  vec2 cq = (p - cpos) / vec2(a * 0.55, b * 0.22);
+  col += vec3(0.45, 0.85, 1.0) * exp(-dot(cq, cq)) * (0.22 + 0.45 * sq) * shadow;
+
+  float d = sdf(p);
+  if (d > 0.0) {
+    // a hair of light where the water meets the glass
+    col += vec3(0.6, 0.85, 1.0) * 0.18 * (1.0 - smoothstep(0.0, 1.5, d));
+    gl_FragColor = vec4(col, 1.0); return;
+  }
+
+  // ---- the drop: a dome of water
+  float bevel = m * 0.95;
+  float t = clamp(-d / bevel, 0.0, 1.0);
+  float hgt = sqrt(1.0 - (1.0 - t) * (1.0 - t));
+  vec2 g = vec2(sdf(p + vec2(1.0, 0.0)) - d, sdf(p + vec2(0.0, 1.0)) - d);
+  float slope = (1.0 - t) / max(sqrt(1.0 - (1.0 - t) * (1.0 - t)), 0.06) / bevel;
+  float H = m * 0.62;
+  vec3 n = normalize(vec3(g * slope * H, 1.0));     // y down, z toward the viewer
+  vec3 V = vec3(0.0, 0.0, 1.0);
+
+  // refraction: look through the water at the background, a little apart per colour
+  float depth = H * hgt + 8.0;
+  vec3 I = vec3(0.0, 0.0, -1.0);
+  vec3 rr = refract(I, n, 0.745), rg = refract(I, n, 0.752), rb = refract(I, n, 0.760);
+  vec2 offR = rr.xy / -rr.z * depth, offG = rg.xy / -rg.z * depth, offB = rb.xy / -rb.z * depth;
+  vec3 through = vec3(bg(p + offR * 2.2).r, bg(p + offG * 2.2).g, bg(p + offB * 2.2).b);
+  through = through * 1.35 + vec3(0.02, 0.05, 0.09);                                    // a lens gathers light
+
+  // the letter sits under the water: magnified and bent with it, squashed with the drop
+  vec2 lq = p - A.xy; float sx = 1.0 + 0.15 * B.x, sy = 1.0 - 0.24 * B.x;
+  vec2 lp = A.xy + vec2(lq.x / sx, b + (lq.y - b) / sy) * vec2(0.9, 0.9) + offG * 0.45;
+  float lab = texture2D(uLabel, lp / uRes).a;
+  float labSh = texture2D(uLabel, (lp - vec2(0.0, 1.6)) / uRes).a;
+  through = mix(through, through * 0.35, labSh * 0.6);
+  through = mix(through, vec3(0.94, 0.98, 1.0), lab * 0.95);
+
+  // water is faintly cyan and absorbs more where it is thicker
+  vec3 absorb = exp(-vec3(0.35, 0.12, 0.05) * hgt * 0.8);
+  vec3 water = through * absorb;
+
+  // caustic inside: light that came in on the lit side leaves focused on the far side
+  vec2 kq = (p - (A.xy - L * vec2(a, b) * 0.42 + vec2(0.0, b * 0.15))) / vec2(a * 0.55, b * 0.38);
+  water += vec3(0.55, 0.92, 1.0) * exp(-dot(kq, kq)) * (0.30 + 0.45 * sq) * (1.0 - hgt * 0.4);
+
+  // reflection of the room (fresnel), strongest at grazing angles near the rim
+  vec3 R = reflect(-V, n) * vec3(1.0, 1.0, 1.0);
+  float F = 0.02 + 0.98 * pow(1.0 - n.z, 5.0);
+  water += env(R) * clamp(F * 1.2 + 0.06, 0.0, 0.85);
+
+  // the edge bends light away: a dark ring just inside the rim, then a bright skin
+  water *= 1.0 - 0.45 * pow(1.0 - t, 7.0);
+  float lit = max(dot(-normalize(g + 1e-5), L), 0.0);
+  water += vec3(0.7, 0.9, 1.0) * (1.0 - smoothstep(0.0, 1.6, -d)) * (0.25 + 0.6 * lit);
+
+  // highlights: one sharp sun, one broad sheen
+  vec3 Ls = normalize(vec3(L, 0.75));
+  vec3 hv = normalize(Ls + V);
+  water += vec3(1.0) * pow(max(dot(n, hv), 0.0), 260.0) * 2.4;
+  water += vec3(0.75, 0.88, 1.0) * pow(max(dot(n, hv), 0.0), 22.0) * 0.18;
+
+  // anti-alias the outline against what is behind
+  float cover = clamp(-d + 0.5, 0.0, 1.0);
+  gl_FragColor = vec4(mix(col, water, cover), 1.0);
+}`;
+const VERT = `attribute vec2 aP; uniform vec2 uRes; varying vec2 vPx;
+void main(){ vPx = (aP * 0.5 + 0.5) * uRes; vPx.y = uRes.y - vPx.y; gl_Position = vec4(aP, 0.0, 1.0); }`;
+
+function makeRenderer(canvas, W, H, keys, labelScale, seed) {
+  const DPR = Math.min(3, Math.max(2, devicePixelRatio || 1));
+  canvas.width = W * DPR; canvas.height = H * DPR; canvas.style.height = H + "px";
+  const gl = canvas.getContext("webgl", { antialias: false, preserveDrawingBuffer: true });
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VERT)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FRAG)); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, "aP"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  const tex = (unit, draw) => {
+    const c = document.createElement("canvas"); c.width = W * DPR; c.height = H * DPR;
+    const x = c.getContext("2d"); x.scale(DPR, DPR); draw(x);
+    const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  };
+  tex(0, c => paintBackground(c, W, H, seed));
+  tex(1, c => paintLabels(c, keys, labelScale));
+  const U = n => gl.getUniformLocation(prog, n);
+  gl.uniform1i(U("uBg"), 0); gl.uniform1i(U("uLabel"), 1);
+  gl.uniform2f(U("uRes"), W, H);
+  const lx = -0.55, ly = -0.83; gl.uniform2f(U("uLight"), lx, ly);
+  const uA = U("uA"), uB = U("uB"), uH = U("uH"), uN = U("uN");
+  const fa = new Float32Array(MAX_KEYS * 4), fb = new Float32Array(MAX_KEYS * 4), fh = new Float32Array(MAX_KEYS * 12), tmp = new Float32Array(14);
+  return function draw() {
+    keys.forEach((k, i) => {
+      fa.set([k.cx, k.cy, k.w / 2, k.h / 2], i * 4);
+      harmonics(k, tmp, 0);
+      fb.set([k.s, k.lean, tmp[0], 0], i * 4);
+      fh.set([tmp[2], tmp[3], tmp[4], tmp[5], tmp[6], tmp[7], tmp[8], tmp[9], tmp[10], tmp[11], tmp[12], tmp[13]], i * 12);
+    });
+    gl.uniform4fv(uA, fa); gl.uniform4fv(uB, fb); gl.uniform4fv(uH, fh); gl.uniform1i(uN, keys.length);
+    gl.viewport(0, 0, canvas.width, canvas.height); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+}
+
+// ---------------------------------------------------------------- live keyboard
+const cv = document.getElementById("kb");
+const W = cv.clientWidth || 400;
+const { keys, height } = makeKeys(W, 6);
+const draw = makeRenderer(cv, W, height, keys, 1, 7);
+let last = 0;
+function loop(now) {
+  const dt = Math.min(0.033, (now - (last || now)) / 1000); last = now;
+  for (const k of keys) for (let i = 0; i < 6; i++) step(k, dt / 6);
+  draw(); requestAnimationFrame(loop);
+}
+function keyAt(x, y) { let best, bd = 1e9; for (const k of keys) { const d = ((x - k.cx) / k.w) ** 2 + ((y - k.cy) / k.h) ** 2 * 1.6; if (d < bd) { bd = d; best = k; } } return bd < 1.2 ? best : null; }
+const held = new Map();
+cv.addEventListener("pointerdown", e => { const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, k = keyAt(x, y); if (!k) return;
+  e.preventDefault(); held.set(e.pointerId, k); press(k, x, y);
+  for (const n of keys) if (n !== k && Math.hypot(n.cx - k.cx, n.cy - k.cy) < k.w * 1.6 + 20) n.sv += 1.2; });
+const up = e => { const k = held.get(e.pointerId); if (k) { held.delete(e.pointerId); release(k); } };
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+draw(); requestAnimationFrame(loop);
+
+// ---------------------------------------------------------------- close-up: rest, pressed, springing back
+const hc = document.getElementById("hero"), HH = 250;
+const heroKeys = [[0, "a"], [0.09, "a"], [0.245, "a"]].map(([sec, c], i) => {
+  const k = newKey({ c }, W / 6 + i * W / 3, 112, 118, 132);
+  if (sec > 0) { press(k, k.cx + 12, k.cy - 12); let t = 0; while (t < sec) { if (t >= 0.16 && k.down) release(k); step(k, 1 / 600); t += 1 / 600; } }
+  return k;
+});
+const drawHero = makeRenderer(hc, W, HH, heroKeys, 2.4, 11);
+drawHero();
+</script>
+</body>
+</html>
