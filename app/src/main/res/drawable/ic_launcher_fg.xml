@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- a single water drop key -->
+    <path android:pathData="M54,32c14,0 22,6 22,22s-8,22 -22,22s-22,-6 -22,-22s8,-22 22,-22z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="58" android:gradientRadius="26">
+                <item android:offset="0" android:color="#4A3C8CE6" />
+                <item android:offset="0.78" android:color="#B8061E4E" />
+                <item android:offset="1" android:color="#DD041438" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M54,62c8,0 13,3 13,6s-5,5 -13,5s-13,-2 -13,-5s5,-6 13,-6z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="54" android:centerY="68" android:gradientRadius="13">
+                <item android:offset="0" android:color="#C0BEF5FF" />
+                <item android:offset="1" android:color="#006ED2FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M54,32c14,0 22,6 22,22s-8,22 -22,22s-22,-6 -22,-22s8,-22 22,-22z"
+        android:strokeWidth="1.2" android:strokeColor="#CCDDF4FF" android:fillColor="#00000000" />
+    <path android:pathData="M45,39.5a3.2,2 -20 1,0 6.4,0a3.2,2 -20 1,0 -6.4,0z" android:fillColor="#FFFFFFFF" />
+</vector>

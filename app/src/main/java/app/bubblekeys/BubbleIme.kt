@@ -1,0 +1,142 @@
+package app.bubblekeys
+
+import android.inputmethodservice.InputMethodService
+import android.os.SystemClock
+import android.text.InputType
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+
+class BubbleIme : InputMethodService(), KeyboardView.Listener {
+
+    private var view: KeyboardView? = null
+    private var sound: BloopSound? = null
+
+    private var page = Page.LETTERS
+    private var shift = Shift.OFF
+    private var lastShiftTap = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        sound = BloopSound(this)
+    }
+
+    override fun onDestroy() {
+        sound?.release(); sound = null
+        super.onDestroy()
+    }
+
+    override fun onCreateInputView(): View = KeyboardView(this, this).also { view = it }
+
+    /** Landscape extract mode would hide the app behind a plain text box. */
+    override fun onEvaluateFullscreenMode() = false
+
+    override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        page = when (info.inputType and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME -> Page.SYMBOLS
+            else -> Page.LETTERS
+        }
+        shift = Shift.OFF
+        autoCaps()
+        refresh()
+    }
+
+    override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (autoCaps()) refresh()
+    }
+
+    /** The keys sit below a transparent band; only the keys cover the app and take touches. */
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val v = view ?: return
+        if (!v.isShown) return
+        val loc = IntArray(2)
+        v.getLocationInWindow(loc)
+        val top = loc[1] + v.headroom
+        outInsets.contentTopInsets = top
+        outInsets.visibleTopInsets = top
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(0, top, v.width, loc[1] + v.height)
+    }
+
+    // ---------------------------------------------------------------- keys
+
+    override fun onPressFeedback(def: KeyDef) {
+        if (Prefs.sound(this)) sound?.play(heavy = def.isFunction)
+    }
+
+    override fun onKey(def: KeyDef) {
+        val ic = currentInputConnection ?: return
+        when (def.kind) {
+            Kind.CHAR -> {
+                val out = if (page == Page.LETTERS && shift != Shift.OFF) def.label.uppercase() else def.label
+                ic.commitText(out, 1)
+                if (shift == Shift.ONE) shift = Shift.OFF
+                autoCaps()
+            }
+            Kind.SPACE -> { ic.commitText(" ", 1); autoCaps() }
+            Kind.DELETE -> {
+                if (!ic.getSelectedText(0).isNullOrEmpty()) ic.commitText("", 1)
+                else sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)   // the editor deletes a whole emoji or surrogate pair
+                autoCaps()
+            }
+            Kind.ENTER -> {
+                val info = currentInputEditorInfo
+                val action = enterAction(info)
+                if (action != null) ic.performEditorAction(action) else sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+                autoCaps()
+            }
+            Kind.SHIFT -> {
+                val now = SystemClock.uptimeMillis()
+                shift = when {
+                    shift == Shift.LOCK -> Shift.OFF
+                    shift == Shift.ONE && now - lastShiftTap < 350 -> Shift.LOCK   // double tap locks capitals
+                    shift == Shift.ONE -> Shift.OFF
+                    else -> Shift.ONE
+                }
+                lastShiftTap = now
+            }
+            Kind.SYMBOLS -> page = Page.SYMBOLS
+            Kind.LETTERS -> { page = Page.LETTERS; autoCaps() }
+            Kind.SWITCH_IME -> { switchToNextInputMethod(false); return }
+        }
+        refresh()
+    }
+
+    /** Turn on a single capital at the start of a sentence, where the field asks for it. Returns true if it changed. */
+    private fun autoCaps(): Boolean {
+        if (shift == Shift.LOCK) return false
+        val info = currentInputEditorInfo ?: return false
+        val wanted = if (info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
+            (currentInputConnection?.getCursorCapsMode(info.inputType) ?: 0) != 0
+        ) Shift.ONE else Shift.OFF
+        if (wanted == shift) return false
+        shift = wanted
+        return true
+    }
+
+    private fun enterAction(info: EditorInfo?): Int? {
+        info ?: return null
+        if (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0) return null
+        return when (val a = info.imeOptions and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_NONE, EditorInfo.IME_ACTION_UNSPECIFIED -> null
+            else -> a
+        }
+    }
+
+    private fun enterLabel(): KeyLabel = when (enterAction(currentInputEditorInfo)) {
+        EditorInfo.IME_ACTION_SEARCH -> KeyLabel.Icon(Icons.Glyph.SEARCH)
+        EditorInfo.IME_ACTION_SEND -> KeyLabel.Icon(Icons.Glyph.SEND)
+        EditorInfo.IME_ACTION_GO -> KeyLabel.Text("Go")
+        EditorInfo.IME_ACTION_NEXT -> KeyLabel.Text("Next")
+        EditorInfo.IME_ACTION_DONE -> KeyLabel.Text("Done")
+        EditorInfo.IME_ACTION_PREVIOUS -> KeyLabel.Text("Prev")
+        else -> KeyLabel.Icon(Icons.Glyph.ENTER)
+    }
+
+    private fun refresh() {
+        view?.configure(page, shift, enterLabel(), shouldOfferSwitchingToNextInputMethod())
+    }
+}

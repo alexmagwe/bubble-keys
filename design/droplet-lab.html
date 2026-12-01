@@ -1,0 +1,284 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Droplet Keys</title>
+<style>
+  html,body { margin:0; }
+  .wrap { max-width:412px; margin:0 auto; }
+  canvas { display:block; width:100%; touch-action:none; border-radius:28px; }
+  .film { margin-top:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <canvas id="kb"></canvas>
+  <canvas id="film" class="film"></canvas>
+  <canvas id="hero" class="film"></canvas>
+</div>
+<script>
+// Everything here uses only paths, linear/radial gradients and transforms,
+// so each call maps 1:1 to android.graphics.Canvas in the Kotlin port.
+const DPR = Math.max(2, window.devicePixelRatio || 1);
+const RIM_N = 48, SQ_EXP = 3.1;
+const LIGHT = { x: 0.15, y: -0.45 };          // light above-left of the keyboard (fractions of W,H)
+
+const LAYOUT = [
+  { h: 40, keys: "1234567890".split("").map(c => ({ c })) },
+  { h: 54, keys: "qwertyuiop".split("").map(c => ({ c })) },
+  { h: 54, keys: "asdfghjkl".split("").map(c => ({ c })), inset: 0.5 },
+  { h: 54, keys: [{ c: "⇧", w: 1.45, fn: 1 }, ..."zxcvbnm".split("").map(c => ({ c })), { c: "⌫", w: 1.45, fn: 1 }] },
+  { h: 54, keys: [{ c: "?123", w: 1.45, fn: 1 }, { c: ",", w: 1 }, { c: "space", w: 4.9, fn: 1 }, { c: ".", w: 1 }, { c: "⏎", w: 1.45, fn: 1 }] },
+];
+
+function makeKeys(W, top) {
+  const pad = 4, gap = 6, keys = [];
+  let y = top;
+  for (const row of LAYOUT) {
+    const units = 10;
+    const unitW = (W - pad * 2 - gap * (units - 1)) / units;
+    let total = row.keys.reduce((s, k) => s + (k.w || 1), 0);
+    const rowUnit = row.inset ? unitW : (W - pad * 2 - gap * (row.keys.length - 1)) / total;
+    let x = row.inset ? (W - (unitW * total + gap * (row.keys.length - 1))) / 2 : pad;
+    for (const k of row.keys) {
+      const w = rowUnit * (k.w || 1) + (k.w > 1 ? gap * (k.w - 1) * 0 : 0);
+      keys.push(newKey(k, x + w / 2, y + row.h / 2, w, row.h - 10));
+      x += w + gap;
+    }
+    y += row.h;
+  }
+  return { keys, height: y + 10 };
+}
+function newKey(def, cx, cy, w, h) {
+  return { ...def, cx, cy, w, h, s: 0, sv: 0, down: false, d: new Float32Array(RIM_N), v: new Float32Array(RIM_N), touchA: -Math.PI / 2, lean: 0 };
+}
+
+// ---------- physics ----------
+// s  : body squash (1 = pressed flat, negative = stretched tall after release)
+// d[]: rim displacement per point (fraction of the half-size), coupled to neighbours = surface tension
+function step(k, h) {
+  const [K, C, T] = k.down ? [760, 30, 1] : [330, 6.8, 0];
+  const a = -K * (k.s - T) - C * k.sv; k.sv += a * h; k.s += k.sv * h;
+  let moving = Math.abs(k.s - T) > 0.002 || Math.abs(k.sv) > 0.02;
+  const d = k.d, v = k.v;
+  for (let i = 0; i < RIM_N; i++) {
+    const l = d[(i + RIM_N - 1) % RIM_N], r = d[(i + 1) % RIM_N];
+    let f = -520 * d[i] + 2600 * (l + r - 2 * d[i]) - 9 * v[i];
+    if (k.down) f += -95 * dentShape(k, i);                // the finger keeps a soft dent while held
+    v[i] += f * h;
+  }
+  for (let i = 0; i < RIM_N; i++) { d[i] += v[i] * h; if (Math.abs(d[i]) > 0.001 || Math.abs(v[i]) > 0.01) moving = true; }
+  return moving;
+}
+function dentShape(k, i) {
+  let da = Math.abs(((i / RIM_N) * Math.PI * 2 - k.touchA + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+  return Math.exp(-((da / 0.55) ** 2));
+}
+function press(k, tx, ty) {
+  k.down = true;
+  k.touchA = Math.atan2((ty - k.cy) / k.h, (tx - k.cx) / k.w);
+  k.lean = Math.max(-1, Math.min(1, (tx - k.cx) / (k.w / 2)));
+  k.sv += 7;
+  for (let i = 0; i < RIM_N; i++) k.v[i] -= 2.6 * dentShape(k, i);
+}
+function release(k) {
+  k.down = false;
+  for (let i = 0; i < RIM_N; i++) k.v[i] += 3.2 * dentShape(k, i);   // the dent pops back out
+}
+
+// ---------- geometry ----------
+function rimPath(k, ox = 0, oy = 0, grow = 0) {
+  const a = k.w / 2 + grow, b = k.h / 2 + grow;
+  const sx = 1 + 0.15 * k.s, sy = 1 - 0.24 * k.s;
+  const pivotY = k.h / 2;                                    // squash from the base it sits on
+  const pts = [];
+  for (let i = 0; i < RIM_N; i++) {
+    const t = (i / RIM_N) * Math.PI * 2, c = Math.cos(t), s = Math.sin(t);
+    let x = a * Math.sign(c) * Math.abs(c) ** (2 / SQ_EXP);
+    let y = b * Math.sign(s) * Math.abs(s) ** (2 / SQ_EXP);
+    const len = Math.hypot(x, y) || 1, m = Math.min(a, b) * k.d[i];
+    x += (x / len) * m; y += (y / len) * m;
+    x = x * sx + k.lean * k.s * 1.8 * ((pivotY - y) / k.h);  // lean toward where the finger landed
+    y = pivotY + (y - pivotY) * sy;
+    pts.push([k.cx + x + ox, k.cy + y + oy]);
+  }
+  const p = new Path2D();
+  const mid = (i) => { const A = pts[i % RIM_N], B = pts[(i + 1) % RIM_N]; return [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; };
+  let m0 = mid(RIM_N - 1); p.moveTo(m0[0], m0[1]);
+  for (let i = 0; i < RIM_N; i++) { const m = mid(i); p.quadraticCurveTo(pts[i][0], pts[i][1], m[0], m[1]); }
+  p.closePath();
+  return p;
+}
+
+// ---------- drawing ----------
+// An elliptical radial gradient = a unit radial gradient drawn under a scale transform.
+function ellipseFill(ctx, path, cx, cy, rx, ry, stops, rot = 0) {
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  for (const [o, c] of stops) g.addColorStop(o, c);
+  const M = new DOMMatrix().translate(cx, cy).rotate(rot * 180 / Math.PI).scale(rx, ry);
+  const p = new Path2D(); p.addPath(path, M.inverse());
+  ctx.save(); ctx.transform(M.a, M.b, M.c, M.d, M.e, M.f); ctx.fillStyle = g; ctx.fill(p); ctx.restore();
+}
+function lightDir(k, W, H) {
+  const lx = LIGHT.x * W - k.cx, ly = LIGHT.y * H - k.cy, l = Math.hypot(lx, ly);
+  return [lx / l, ly / l];
+}
+const rgba = (r, g, b, a) => `rgba(${r},${g},${b},${a})`;
+
+function drawKey(ctx, k, W, H, labelScale = 1) {
+  const [lx, ly] = lightDir(k, W, H);
+  const sq = Math.max(0, k.s), w = k.w * (1 + 0.15 * k.s), h = k.h * (1 - 0.24 * k.s);
+  const cy = k.cy + (k.h - h) / 2;                          // visual centre after squash
+  const body = rimPath(k);
+
+  // 1. soft contact shadow, thrown away from the light
+  const shadow = new Path2D(); shadow.rect(k.cx - w, cy - h, w * 2, h * 2.2);
+  ellipseFill(ctx, shadow, k.cx - lx * 4, cy + h * 0.42, w * 0.62, h * 0.5,
+    [[0, rgba(0, 4, 12, 0.55)], [0.6, rgba(0, 4, 12, 0.25)], [1, rgba(0, 4, 12, 0)]]);
+  // 2. caustic: light focused through the drop lands on the surface beside its shadow
+  ellipseFill(ctx, shadow, k.cx - lx * w * 0.18, cy + h * 0.46, w * 0.34, h * 0.16,
+    [[0, rgba(120, 220, 255, 0.28 + 0.35 * sq)], [1, rgba(120, 220, 255, 0)]]);
+
+  // 3. body: clear water. Centre lets the dark behind show through; toward the edge it turns dark and
+  //    saturated (light bends away there), then a thin bright skin right at the rim.
+  ellipseFill(ctx, body, k.cx, cy + h * 0.04, w * 0.60, h * 0.62, [
+    [0, rgba(60, 140, 230, 0.16)], [0.5, rgba(28, 90, 185, 0.26)],
+    [0.80, rgba(6, 30, 78, 0.72)], [1, rgba(4, 20, 56, 0.86)]]);
+  // 4. dome sheen: the sky reflected across the upper curve
+  const sh = ctx.createLinearGradient(0, cy - h / 2, 0, cy + h * 0.1);
+  sh.addColorStop(0, rgba(220, 240, 255, 0.30)); sh.addColorStop(0.45, rgba(220, 240, 255, 0.06)); sh.addColorStop(1, rgba(220, 240, 255, 0));
+  ctx.fillStyle = sh; ctx.fill(body);
+  // 5. caustic crescent: light that entered the top leaves focused along the inside of the lower edge
+  ellipseFill(ctx, body, k.cx - lx * w * 0.10, cy + h * 0.33, w * 0.40, h * 0.20,
+    [[0, rgba(190, 245, 255, 0.70 + 0.3 * sq)], [0.5, rgba(110, 210, 255, 0.28)], [1, rgba(110, 210, 255, 0)]]);
+  ellipseFill(ctx, body, k.cx + lx * w * 0.20, cy + ly * h * 0.24 - 2 * sq, w * 0.34, h * 0.16,
+    [[0, rgba(255, 255, 255, 0.36)], [0.6, rgba(255, 255, 255, 0.10)], [1, rgba(255, 255, 255, 0)]], Math.atan2(ly, lx) + Math.PI / 2);
+  // 6. the hot specular point
+  ellipseFill(ctx, body, k.cx + lx * w * 0.26, cy + ly * h * 0.33 - 1.5 * sq, Math.min(w, 46) * 0.13, h * 0.075,
+    [[0, rgba(255, 255, 255, 1)], [0.45, rgba(255, 255, 255, 0.9)], [1, rgba(255, 255, 255, 0)]], Math.atan2(ly, lx) + Math.PI / 2);
+  // 7. rim: bright on the lit side, fading round the back
+  const rg = ctx.createLinearGradient(k.cx + lx * w / 2, cy + ly * h / 2, k.cx - lx * w / 2, cy - ly * h / 2);
+  rg.addColorStop(0, rgba(235, 250, 255, 0.95)); rg.addColorStop(0.5, rgba(150, 215, 255, 0.30)); rg.addColorStop(1, rgba(150, 215, 255, 0.60));
+  ctx.lineWidth = 1.3; ctx.strokeStyle = rg; ctx.stroke(body);
+
+  // 8. label, squashed with the body and lifted by the lens
+  ctx.save();
+  ctx.translate(k.cx, k.cy + k.h / 2); ctx.scale(1 + 0.15 * k.s, 1 - 0.24 * k.s); ctx.translate(0, -k.h / 2);
+  const label = k.c === "space" ? "" : k.c;
+  const size = labelScale * (k.fn ? (label.length > 1 ? 14 : 20) : (k.h < 34 ? 16 : 22));
+  ctx.font = `${k.fn && label.length > 1 ? 600 : 500} ${size}px system-ui, -apple-system, Roboto, sans-serif`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = rgba(0, 25, 60, 0.55); ctx.fillText(label, 0, 1.5);
+  ctx.fillStyle = rgba(240, 250, 255, 0.96); ctx.fillText(label, 0, 0);
+  ctx.restore();
+}
+
+function drawBackground(ctx, W, H, seed = 7) {
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, "#0c1d31"); g.addColorStop(1, "#040a13");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const v = ctx.createRadialGradient(W * 0.25, -H * 0.2, 0, W * 0.25, -H * 0.2, H * 1.6);
+  v.addColorStop(0, "rgba(70,140,220,0.22)"); v.addColorStop(1, "rgba(70,140,220,0)");
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  // condensation: tiny still droplets on the glass behind the keys
+  let r = seed; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 160; i++) {
+    const x = rnd() * W, y = rnd() * H, s = 0.6 + rnd() ** 3 * 2.6;
+    ctx.fillStyle = "rgba(0,6,16,0.35)"; ctx.beginPath(); ctx.ellipse(x, y + s * 0.35, s, s * 0.9, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = "rgba(150,210,255,0.10)"; ctx.beginPath(); ctx.ellipse(x, y, s, s * 0.9, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = "rgba(255,255,255,0.45)"; ctx.beginPath(); ctx.arc(x - s * 0.35, y - s * 0.35, s * 0.22, 0, 7); ctx.fill();
+  }
+}
+
+function drawRipples(ctx, ripples, now) {
+  for (const rp of ripples) {
+    for (const lag of [0, 90]) {
+      const t = (now - rp.t0 - lag) / 560; if (t < 0 || t > 1) continue;
+      const e = 1 - (1 - t) ** 3;
+      ctx.strokeStyle = rgba(170, 225, 255, 0.32 * (1 - t) * (lag ? 0.6 : 1)); ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.ellipse(rp.x, rp.y, rp.w * (0.55 + e * 0.9), rp.h * (0.55 + e * 0.9), 0, 0, 7); ctx.stroke();
+    }
+  }
+}
+
+// ---------- live keyboard ----------
+const cv = document.getElementById("kb"), ctx = cv.getContext("2d");
+let W, H, keys, bg, ripples = [], text = "";
+function layout() {
+  W = cv.clientWidth || 400;
+  const m = makeKeys(W, 56); keys = m.keys; H = m.height;
+  cv.width = W * DPR; cv.height = H * DPR; cv.style.height = H + "px";
+  bg = document.createElement("canvas"); bg.width = W * DPR; bg.height = H * DPR;
+  const b = bg.getContext("2d"); b.scale(DPR, DPR); drawBackground(b, W, H);
+}
+function frame(now) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.drawImage(bg, 0, 0, W, H);
+  ctx.fillStyle = "rgba(230,245,255,0.92)"; ctx.font = "18px system-ui"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  ctx.fillText(text.slice(-30) + (Math.floor(now / 500) % 2 ? "" : "|"), 18, 28);
+  ripples = ripples.filter(r => now - r.t0 < 700);
+  drawRipples(ctx, ripples, now);
+  for (const k of keys) drawKey(ctx, k, W, H);
+}
+let last = 0;
+function loop(now) {
+  const dt = Math.min(0.033, (now - (last || now)) / 1000); last = now;
+  for (const k of keys) for (let i = 0; i < 6; i++) step(k, dt / 6);
+  frame(now); requestAnimationFrame(loop);
+}
+function keyAt(x, y) {
+  let best, bd = 1e9;
+  for (const k of keys) { const d = ((x - k.cx) / k.w) ** 2 + ((y - k.cy) / k.h) ** 2 * 1.6; if (d < bd) { bd = d; best = k; } }
+  return bd < 1.2 ? best : null;
+}
+const held = new Map();
+cv.addEventListener("pointerdown", e => {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, k = keyAt(x, y); if (!k) return;
+  e.preventDefault(); held.set(e.pointerId, k); press(k, x, y);
+  for (const n of keys) if (n !== k && Math.hypot(n.cx - k.cx, n.cy - k.cy) < k.w * 1.6 + 20) n.sv += 1.2;  // the water around it stirs
+  ripples.push({ x: k.cx, y: k.cy, w: k.w / 2, h: k.h / 2, t0: performance.now() });
+  navigator.vibrate?.(6);
+});
+const up = e => { const k = held.get(e.pointerId); if (!k) return; held.delete(e.pointerId); release(k);
+  if (k.c === "⌫") text = text.slice(0, -1); else if (k.c === "space") text += " "; else if (k.c.length === 1 && !k.fn) text += k.c; };
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+
+// ---------- filmstrip: one key pressed and released, frame by frame ----------
+function filmstrip() {
+  const fc = document.getElementById("film"), f = fc.getContext("2d");
+  const FW = cv.clientWidth || 400, times = [0, 40, 90, 160, 200, 240, 300, 380, 480, 650], cell = FW / 5, FH = cell * 2;
+  fc.width = FW * DPR; fc.height = FH * DPR; fc.style.height = FH + "px";
+  f.setTransform(DPR, 0, 0, DPR, 0, 0); drawBackground(f, FW, FH, 3);
+  times.forEach((ms, idx) => {
+    const k = newKey({ c: "g" }, 0, 0, 56, 62); const h = 1 / 600;
+    let t = 0; press(k, 6, -6);
+    while (t < ms / 1000) { if (t >= 0.16 && k.down) release(k); step(k, h); t += h; }
+    const col = idx % 5, row = Math.floor(idx / 5);
+    k.cx = col * cell + cell / 2; k.cy = row * cell + cell / 2 + 4;
+    drawKey(f, k, FW * 3, FH * 3);
+    f.fillStyle = "rgba(200,230,255,0.55)"; f.font = "11px system-ui"; f.textAlign = "center";
+    f.fillText(`${ms} ms${ms >= 160 ? "" : " ·held"}`, k.cx, row * cell + cell - 8);
+  });
+}
+
+function hero() {
+  const hc = document.getElementById("hero"), f = hc.getContext("2d");
+  const FW = cv.clientWidth || 400, FH = 190;
+  hc.width = FW * DPR; hc.height = FH * DPR; hc.style.height = FH + "px";
+  f.setTransform(DPR, 0, 0, DPR, 0, 0); drawBackground(f, FW, FH, 11);
+  [[0, "rest"], [0.09, "pressed"], [0.245, "springing back"]].forEach(([sec, name], i) => {
+    const k = newKey({ c: "a" }, 0, 0, 104, 116); const h = 1 / 600; let t = 0;
+    press(k, 10, -10); while (t < sec) { if (t >= 0.16 && k.down) release(k); step(k, h); t += h; }
+    if (sec === 0) { k.down = false; k.s = 0; k.sv = 0; k.d.fill(0); }
+    k.cx = FW / 6 + i * FW / 3; k.cy = 86;
+    f.save(); f.translate(k.cx, k.cy); f.scale(1, 1); f.translate(-k.cx, -k.cy);
+    drawKey(f, k, FW, FH * 2.2, 2.6); f.restore();
+    f.fillStyle = "rgba(200,230,255,0.6)"; f.font = "12px system-ui"; f.textAlign = "center"; f.fillText(name, k.cx, FH - 10);
+  });
+}
+layout(); filmstrip(); hero(); requestAnimationFrame(loop);
+addEventListener("resize", () => { layout(); filmstrip(); });
+</script>
+</body>
+</html>
