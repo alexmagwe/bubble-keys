@@ -5,6 +5,8 @@ import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.inputmethod.EditorInfo
 
 class BubbleIme : InputMethodService(), KeyboardView.Listener {
@@ -26,7 +28,15 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
         super.onDestroy()
     }
 
-    override fun onCreateInputView(): View = KeyboardView(this, this).also { view = it }
+    override fun onCreateInputView(): View {
+        val kb = KeyboardView(this, this).also { view = it }
+        val glass = kb.glass ?: return kb
+        // the cached resting keyboard sits behind; the keyboard view on top shades only what moves
+        return android.widget.FrameLayout(this).apply {
+            addView(glass, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(kb, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+    }
 
     /** Landscape extract mode would hide the app behind a plain text box. */
     override fun onEvaluateFullscreenMode() = false
@@ -40,6 +50,7 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
         shift = Shift.OFF
         autoCaps()
         refresh()
+        view?.refreshBackground()
     }
 
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int) {

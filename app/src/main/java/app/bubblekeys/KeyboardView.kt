@@ -5,9 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.os.Build
 import android.os.Handler
@@ -20,7 +18,6 @@ import android.view.WindowInsets
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.pow
-import kotlin.random.Random
 
 enum class Shift { OFF, ONE, LOCK }
 
@@ -34,6 +31,30 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
 
     private val dp = resources.displayMetrics.density
     private val painter = DropletPainter(dp)
+
+    /** Real refracting water on Android 13+; the painted look everywhere else, or if the shader fails. */
+    private val water: WaterShader? = if (Build.VERSION.SDK_INT >= 33) WaterShader.create(dp) else null
+
+    /**
+     * The resting keyboard, shaded once and kept as a GPU texture (a hardware layer). This view then
+     * only shades the small rectangles round keys that are moving, which is ~10x less work per frame.
+     * The IME puts it behind this view. Null on the painted path.
+     */
+    val glass: View? = water?.let { WaterShader.create(dp) }?.let { still -> GlassView(context, still) }
+    private val stillWater get() = (glass as GlassView?)?.water
+    private var bgStamp = -1L
+
+    private inner class GlassView(context: Context, val water: WaterShader) : View(context) {
+        init { setLayerType(LAYER_TYPE_HARDWARE, null) }
+        // exactly the keyboard's height, or a plain view would take the whole screen the IME offers
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), headroom + bodyHeight + navInset)
+        override fun onDraw(c: Canvas) {
+            if (keys.isEmpty() || bg == null) return
+            water.prepare(keys, atRest = true)
+            water.fill(c, 0f, 0f, width.toFloat(), height.toFloat())
+        }
+    }
 
     /** Transparent band above the keys: room for the pop-up bubble and the upward overshoot. Not touchable. */
     val headroom = (76 * dp).toInt()
@@ -81,6 +102,22 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     private fun relabel() {
         labels = keys.associateWith { labelFor(it.def) }
         labelSizes = keys.associateWith { labelSize(it) }
+        if (width > 0 && height > 0) for (w in listOfNotNull(water, stillWater)) w.setLabels(width, height, keys, { labels.getValue(it) }, { labelSizes.getValue(it) })
+        glass?.invalidate()
+    }
+
+    /** Rebuild the glass when the owner picks a new background. Cheap to call on every keyboard open. */
+    fun refreshBackground() {
+        if (Backgrounds.stamp(context) != bgStamp && width > 0) { buildBackground(); invalidate() }
+    }
+
+    private fun buildBackground() {
+        val h = height - headroom
+        if (width <= 0 || h <= 0) return
+        bg?.recycle()
+        bgStamp = Backgrounds.stamp(context)
+        bg = Backgrounds.build(context, width, h, dp).also { b -> for (w in listOfNotNull(water, stillWater)) w.setBackground(b, headroom.toFloat()) }
+        glass?.invalidate()
     }
 
     // ---------------------------------------------------------------- layout
@@ -91,8 +128,8 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         layoutKeys(w)
-        bg?.recycle()
-        bg = buildBackground(w, h - headroom)
+        buildBackground()
+        relabel()
     }
 
     private fun layoutKeys(width: Int) {
@@ -127,30 +164,6 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         relabel()
     }
 
-    private fun buildBackground(w: Int, h: Int): Bitmap? {
-        if (w <= 0 || h <= 0) return null
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        p.shader = LinearGradient(0f, 0f, 0f, h.toFloat(), Color.rgb(12, 29, 49), Color.rgb(4, 10, 19), Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-        p.shader = RadialGradient(w * 0.25f, -h * 0.2f, h * 1.6f, Color.argb(56, 70, 140, 220), Color.argb(0, 70, 140, 220), Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-        p.shader = null
-        // condensation: tiny still droplets on the glass behind the keys
-        val rnd = Random(7)
-        repeat((w * h / (2600 * dp * dp)).toInt().coerceIn(80, 260)) {
-            val x = rnd.nextFloat() * w; val y = rnd.nextFloat() * h
-            val s = (0.6f + rnd.nextFloat().pow(3) * 2.6f) * dp
-            p.color = Color.argb(90, 0, 6, 16); c.drawOval(x - s, y - s * 0.9f + s * 0.35f, x + s, y + s * 0.9f + s * 0.35f, p)
-            p.color = Color.argb(26, 150, 210, 255); c.drawOval(x - s, y - s * 0.9f, x + s, y + s * 0.9f, p)
-            p.color = Color.argb(115, 255, 255, 255); c.drawCircle(x - s * 0.35f, y - s * 0.35f, s * 0.22f, p)
-        }
-        // the glass edge where the keyboard meets the app
-        p.color = Color.argb(60, 160, 215, 255); c.drawRect(0f, 0f, w.toFloat(), dp * 0.75f, p)
-        return bmp
-    }
-
     // ---------------------------------------------------------------- drawing
 
     private class Ripple(val x: Float, val y: Float, val rx: Float, val ry: Float, val t0: Long)
@@ -158,7 +171,10 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
     /** The bubble that rises above a held letter, showing it large. */
-    private class Preview(val drop: Droplet, val key: Droplet, val rim: Shader, val label: KeyLabel, val born: Long, var poppedAt: Long = 0L)
+    private class Preview(
+        val drop: Droplet, val key: Droplet, val rim: Shader, val label: KeyLabel, val born: Long,
+        val baseW: Float, val baseH: Float, val bottom: Float, var poppedAt: Long = 0L,
+    )
     private var preview: Preview? = null
     private val previewLayer = Paint()
 
@@ -171,8 +187,36 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         var animating = false
         for (k in keys) if (k.step(dt)) animating = true
 
+        val w = water
+        if (w != null) {
+            val pv = preview
+            val drops = if (pv != null && sizePreview(pv, SystemClock.uptimeMillis(), dt)) keys + pv.drop else { preview = null; keys }
+            w.prepare(drops)
+            for (k in keys) if (!k.resting || k.down) fillAround(w, c, k)
+            preview?.let { fillAround(w, c, it.drop) }
+            drawRipples(c)
+            preview?.let { drawPreviewLabel(c, it); animating = true }
+            if (ripples.isNotEmpty()) animating = true
+            if (animating) postInvalidateOnAnimation() else lastFrameNs = 0L
+            return
+        }
+
         bg?.let { c.drawBitmap(it, 0f, headroom.toFloat(), null) }
 
+        drawRipples(c)
+        if (ripples.isNotEmpty()) animating = true
+
+        for (k in keys) painter.draw(c, k, rimShaders.getValue(k), labels.getValue(k), labelSizes.getValue(k))
+
+        val ms = SystemClock.uptimeMillis()
+        preview?.let { pv ->
+            if (drawPreview(c, pv, ms, dt)) animating = true else preview = null
+        }
+
+        if (animating) postInvalidateOnAnimation() else lastFrameNs = 0L
+    }
+
+    private fun drawRipples(c: Canvas) {
         val ms = SystemClock.uptimeMillis()
         ripples.removeAll { ms - it.t0 > 700 }
         for (r in ripples) for (lag in longArrayOf(0, 90)) {
@@ -184,30 +228,55 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
             val g = 0.55f + e * 0.9f
             c.drawOval(r.x - r.rx * g, r.y - r.ry * g, r.x + r.rx * g, r.y + r.ry * g, ripplePaint)
         }
-        if (ripples.isNotEmpty()) animating = true
+    }
 
-        for (k in keys) painter.draw(c, k, rimShaders.getValue(k), labels.getValue(k), labelSizes.getValue(k))
+    /** Shade the patch a moving drop can reach: its overshoot above, its shadow below, its wobble to the sides. */
+    private fun fillAround(w: WaterShader, c: Canvas, k: Droplet) {
+        val dx = k.w * 0.25f + 16 * dp
+        w.fill(c, k.cx - k.w / 2f - dx, k.cy - k.h / 2f - k.h * 0.35f - 16 * dp, k.cx + k.w / 2f + dx, k.cy + k.h / 2f + 22 * dp)
+    }
 
-        preview?.let { pv ->
-            if (drawPreview(c, pv, ms, dt)) animating = true else preview = null
+    /** How big the pop-up bubble is right now: it rises with a small overshoot, then swells and pops. */
+    private fun previewScale(pv: Preview, ms: Long): Float? {
+        val grow = ((ms - pv.born) / 110f).coerceIn(0f, 1f)
+        var scale = 0.35f + 0.65f * (1f - (1f - grow).pow(3) * (1f + 2.2f * grow))
+        if (pv.poppedAt > 0) {
+            val t = (ms - pv.poppedAt) / 120f
+            if (t >= 1f) return null
+            scale *= 1f + 0.18f * t
         }
+        return scale
+    }
 
-        if (animating) postInvalidateOnAnimation() else lastFrameNs = 0L
+    /** Water path: the bubble is one more drop in the shader, resized in place. False once it has popped. */
+    private fun sizePreview(pv: Preview, ms: Long, dt: Float): Boolean {
+        val scale = previewScale(pv, ms) ?: return false
+        val d = pv.drop
+        d.step(dt)
+        d.w = pv.baseW * scale; d.h = pv.baseH * scale
+        d.cy = pv.bottom - d.h / 2f
+        return true
+    }
+
+    private val previewText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+    }
+
+    private fun drawPreviewLabel(c: Canvas, pv: Preview) {
+        val l = pv.label as? KeyLabel.Text ?: return
+        val d = pv.drop
+        previewText.textSize = 32 * dp * (d.h / pv.baseH)
+        val y = d.cy - (previewText.ascent() + previewText.descent()) / 2f
+        previewText.color = Color.argb(140, 0, 25, 60); c.drawText(l.text, d.cx, y + 1.5f * dp, previewText)
+        previewText.color = Color.argb(245, 240, 250, 255); c.drawText(l.text, d.cx, y, previewText)
     }
 
     /** Returns false once the popped bubble has faded out. */
     private fun drawPreview(c: Canvas, pv: Preview, ms: Long, dt: Float): Boolean {
         val d = pv.drop
         pv.drop.step(dt)
-        val grow = ((ms - pv.born) / 110f).coerceIn(0f, 1f)
-        val rise = 1f - (1f - grow).pow(3) * (1f + 2.2f * grow) // eases in with a small overshoot
-        var scale = 0.35f + 0.65f * rise
-        var alpha = 1f
-        if (pv.poppedAt > 0) {
-            val t = (ms - pv.poppedAt) / 120f
-            if (t >= 1f) return false
-            scale *= 1f + 0.18f * t; alpha = 1f - t
-        }
+        val scale = previewScale(pv, ms) ?: return false
+        val alpha = if (pv.poppedAt > 0) 1f - (ms - pv.poppedAt) / 120f else 1f
         c.save()
         c.scale(scale, scale, d.cx, d.cy + d.h / 2f)
         val layered = alpha < 1f
@@ -321,7 +390,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
             lightX = k.lightX; lightY = k.lightY; leanPx = k.leanPx
             stir(-5f)                         // it arrives stretched and settles
         }
-        preview = Preview(d, k, painter.rimShaderFor(d), labelFor(k.def), SystemClock.uptimeMillis())
+        preview = Preview(d, k, painter.rimShaderFor(d), labelFor(k.def), SystemClock.uptimeMillis(), pw, ph, d.cy + ph / 2f)
     }
 
     override fun onDetachedFromWindow() {

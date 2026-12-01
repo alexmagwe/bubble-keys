@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -18,6 +19,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 
 object Prefs {
     private fun p(c: Context) = c.getSharedPreferences("bubble", Context.MODE_PRIVATE)
@@ -29,6 +31,7 @@ object Prefs {
 class SetupActivity : Activity() {
     private lateinit var enableBtn: Button
     private lateinit var pickBtn: Button
+    private lateinit var resetBgBtn: Button
 
     private val imm get() = getSystemService(InputMethodManager::class.java)
     private val myId get() = ComponentName(this, BubbleIme::class.java).flattenToShortString()
@@ -48,6 +51,13 @@ class SetupActivity : Activity() {
 
         enableBtn = pill("1  Turn on Bubble Keys") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
         pickBtn = pill("2  Switch to Bubble Keys") { imm.showInputMethodPicker() }
+
+        val chooseBg = pill("Choose background") {
+            val pick = if (android.os.Build.VERSION.SDK_INT >= 33) Intent(MediaStore.ACTION_PICK_IMAGES)
+            else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            @Suppress("DEPRECATION") startActivityForResult(pick.setType("image/*"), PICK_BG)
+        }
+        resetBgBtn = pill("Default background") { Backgrounds.clear(this); refresh() }
 
         val sound = Switch(this).apply {
             text = "Bubble sound"; textSize = 16f; setTextColor(Color.rgb(200, 228, 250))
@@ -71,8 +81,24 @@ class SetupActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             val pad = (24 * dp).toInt(); setPadding(pad, (56 * dp).toInt(), pad, pad)
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.rgb(12, 29, 49), Color.rgb(4, 10, 19)))
-            addView(title); addView(enableBtn); addView(pickBtn); addView(sound); addView(tryIt)
+            addView(title); addView(enableBtn); addView(pickBtn); addView(chooseBg); addView(resetBgBtn); addView(sound); addView(tryIt)
         })
+    }
+
+    @Deprecated("Activity result API needs AndroidX; this app has no dependencies")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode == PICK_BG && resultCode == RESULT_OK && uri != null) {
+            // decoding a large photo takes a moment; keep it off the main thread
+            Thread {
+                val ok = Backgrounds.save(this, uri)
+                runOnUiThread {
+                    if (!ok) Toast.makeText(this, "Couldn't use that image", Toast.LENGTH_SHORT).show()
+                    refresh()
+                }
+            }.start()
+        }
     }
 
     override fun onResume() { super.onResume(); refresh() }
@@ -84,5 +110,8 @@ class SetupActivity : Activity() {
         val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) == myId
         enableBtn.visibility = if (enabled) View.GONE else View.VISIBLE
         pickBtn.visibility = if (enabled && !current) View.VISIBLE else View.GONE
+        resetBgBtn.visibility = if (Backgrounds.hasCustom(this)) View.VISIBLE else View.GONE
     }
+
+    private companion object { const val PICK_BG = 7 }
 }

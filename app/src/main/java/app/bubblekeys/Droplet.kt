@@ -89,6 +89,25 @@ class Droplet(val def: KeyDef) {
         return moving || down
     }
 
+    /** The lean term the shader adds to x: how far the top shifts toward the finger, in px, right now. */
+    val leanNow get() = lean * s * leanPx
+
+    /**
+     * The rim as Fourier terms for the water shader: out[o] = mean, then cos/sin pairs for
+     * harmonics 1..[HARM]. Twelve numbers describe the wobble well enough at key size.
+     */
+    fun harmonics(out: FloatArray, o: Int) {
+        if (resting) { java.util.Arrays.fill(out, o, o + 1 + HARM * 2, 0f); return }
+        var mean = 0f
+        for (i in 0 until RIM_N) mean += d[i]
+        out[o] = mean / RIM_N
+        for (m in 1..HARM) {
+            var c = 0f; var s = 0f
+            for (i in 0 until RIM_N) { c += d[i] * COS[m][i]; s += d[i] * SIN[m][i] }
+            out[o + m * 2 - 1] = c * 2f / RIM_N; out[o + m * 2] = s * 2f / RIM_N
+        }
+    }
+
     /** The deformed outline, as a smooth closed curve through the rim points. */
     fun outline(out: Path, grow: Float = 0f) {
         val a = w / 2f + grow; val b = h / 2f + grow
@@ -116,6 +135,9 @@ class Droplet(val def: KeyDef) {
 
     companion object {
         const val RIM_N = 48
+        const val HARM = 6
+        private val COS = Array(HARM + 1) { m -> FloatArray(RIM_N) { i -> cos(m * i * PI.toFloat() * 2f / RIM_N) } }
+        private val SIN = Array(HARM + 1) { m -> FloatArray(RIM_N) { i -> sin(m * i * PI.toFloat() * 2f / RIM_N) } }
         const val SQUASH_X = 0.15f
         const val SQUASH_Y = 0.24f
         private const val SUBSTEPS = 6
