@@ -49,8 +49,10 @@ class SetupActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, (54 * dp).toInt()).apply { topMargin = (14 * dp).toInt() }
         }
 
-        enableBtn = pill("1  Turn on Bubble Keys") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-        pickBtn = pill("2  Switch to Bubble Keys") { imm.showInputMethodPicker() }
+        // Android lets no app make itself the default keyboard; this opens the page where you choose it
+        // (on Samsung: Keyboard list and default)
+        enableBtn = pill("Set as default keyboard") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+        pickBtn = pill("Switch to Bubble Keys now") { imm.showInputMethodPicker() }
 
         val chooseBg = pill("Choose background") {
             val pick = if (android.os.Build.VERSION.SDK_INT >= 33) Intent(MediaStore.ACTION_PICK_IMAGES)
@@ -104,11 +106,11 @@ class SetupActivity : Activity() {
     override fun onResume() { super.onResume(); refresh() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) refresh() }
 
-    /** Only the step still to do is shown. */
+    /** The settings button is always there; its label says whether Bubble Keys is already the default. */
     private fun refresh() {
         val enabled = imm.enabledInputMethodList.any { it.id == myId }
         val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) == myId
-        enableBtn.visibility = if (enabled) View.GONE else View.VISIBLE
+        enableBtn.text = if (current) "Keyboard settings" else "Set as default keyboard"
         pickBtn.visibility = if (enabled && !current) View.VISIBLE else View.GONE
         resetBgBtn.visibility = if (Backgrounds.hasCustom(this)) View.VISIBLE else View.GONE
     }
