@@ -58,7 +58,14 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
 
     /** Transparent band above the keys: room for the pop-up bubble and the upward overshoot. Not touchable. */
     val headroom = (76 * dp).toInt()
-    private var navInset = 0
+    /** Height kept free at the bottom for the system's navigation strip. */
+    var navInset = 0; private set
+
+    /** The strip the system gives the keyboard's own nav buttons (Android's navigation_bar_frame_height, 48dp by default). */
+    private val imeButtonStrip = android.content.res.Resources.getSystem().let { r ->
+        val id = r.getIdentifier("navigation_bar_frame_height", "dimen", "android")
+        if (id != 0) r.getDimensionPixelSize(id) else (48 * dp).toInt()
+    }
 
     private var page = Page.LETTERS
     private var shift = Shift.OFF
@@ -78,8 +85,11 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     init {
         isHapticFeedbackEnabled = true
         setOnApplyWindowInsetsListener { _, insets ->
-            val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            val bar = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom
             else @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+            // With gesture navigation the inset is only the thin handle, but while a keyboard is up the
+            // system draws its switch-keyboard and hide-keyboard buttons in a taller strip. Keep the keys above it.
+            val bottom = maxOf(bar, imeButtonStrip)
             if (bottom != navInset) { navInset = bottom; requestLayout() }
             insets
         }
@@ -316,7 +326,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     }
 
     private fun keyAt(x: Float, y: Float): Droplet? {
-        if (y < headroom) return null
+        if (y < headroom || y > height - navInset) return null   // the system's button strip is not a key
         val band = rowBands.firstOrNull { y < it.second } ?: rowBands.lastOrNull() ?: return null
         return band.third.minByOrNull { abs(it.cx - x) - it.w / 2f }
     }

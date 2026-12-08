@@ -69,7 +69,7 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-        outInsets.touchableRegion.set(0, top, v.width, loc[1] + v.height)
+        outInsets.touchableRegion.set(0, top, v.width, loc[1] + v.height - v.navInset)   // the nav strip stays the system's
     }
 
     // ---------------------------------------------------------------- keys
