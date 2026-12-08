@@ -1,6 +1,9 @@
 package app.bubblekeys
 
+import android.content.Intent
 import android.inputmethodservice.InputMethodService
+import android.speech.SpeechRecognizer
+import android.widget.Toast
 import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
@@ -15,6 +18,9 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
     private var root: View? = null
     private var glass: View? = null
     private var emoji: EmojiPanel? = null
+    private val dictation by lazy { Dictation(this, voice) }
+    private var voicePrefix = ""          // a space, when the words land right after other text
+    private var voiceCaps = false         // the field wants a capital here
     private var sound: BloopSound? = null
 
     private var page = Page.LETTERS
@@ -67,8 +73,14 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
     /** Landscape extract mode would hide the app behind a plain text box. */
     override fun onEvaluateFullscreenMode() = false
 
+    override fun onFinishInputView(finishingInput: Boolean) {
+        dictation.cancel()
+        super.onFinishInputView(finishingInput)
+    }
+
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        dictation.cancel()
         page = when (info.inputType and InputType.TYPE_MASK_CLASS) {
             InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME -> Page.SYMBOLS
             else -> Page.LETTERS
@@ -142,6 +154,7 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
             Kind.SYMBOLS -> page = Page.SYMBOLS
             Kind.LETTERS -> { showEmoji(false); page = Page.LETTERS; autoCaps() }
             Kind.EMOJI -> { showEmoji(true); return }
+            Kind.MIC -> { toggleDictation(); return }
         }
         refresh()
     }
@@ -156,6 +169,48 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
         if (wanted == shift) return false
         shift = wanted
         return true
+    }
+
+    // ---------------------------------------------------------------- voice
+
+    private fun toggleDictation() {
+        if (dictation.active) { dictation.stop(); return }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            // a keyboard cannot show the permission prompt itself; the app asks, then steps back out of the way
+            startActivity(Intent(this, SetupActivity::class.java).setAction(SetupActivity.ASK_MIC).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        if (!dictation.available()) {
+            Toast.makeText(this, "Voice typing isn't available on this phone", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(1, 0)
+        voicePrefix = if (before.isNullOrEmpty() || before.last().isWhitespace()) "" else " "
+        voiceCaps = shift != Shift.OFF
+        view?.listening = true
+        dictation.start()
+    }
+
+    private fun spoken(text: String): String {
+        val t = if (voiceCaps) text.replaceFirstChar { it.titlecase() } else text
+        return voicePrefix + t
+    }
+
+    private val voice = object : Dictation.Callbacks {
+        override fun onPartial(text: String) { currentInputConnection?.setComposingText(spoken(text), 1) }
+        override fun onFinal(text: String) {
+            currentInputConnection?.commitText(spoken(text), 1)
+            if (shift == Shift.ONE) shift = Shift.OFF
+        }
+        override fun onLevel(rmsDb: Float) { view?.voiceLevel(rmsDb) }
+        override fun onStopped(error: Int?) {
+            currentInputConnection?.finishComposingText()   // keep whatever was heard before an error
+            view?.listening = false
+            if (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT)
+                Toast.makeText(this@BubbleIme, "Voice typing needs a connection", Toast.LENGTH_SHORT).show()
+            autoCaps(); refresh()
+        }
     }
 
     private fun enterAction(info: EditorInfo?): Int? {

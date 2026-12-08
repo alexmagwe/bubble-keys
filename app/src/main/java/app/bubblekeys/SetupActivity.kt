@@ -1,9 +1,11 @@
 package app.bubblekeys
 
+import android.Manifest
 import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -104,6 +106,31 @@ class SetupActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); refresh() }
+
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        if (intent?.action == ASK_MIC) askMic()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == ASK_MIC) askMic()
+    }
+
+    /** The keyboard's mic key sends people here: ask for the microphone, then go back to what they were typing in. */
+    private fun askMic() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { finish(); return }
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ASK_MIC_CODE)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != ASK_MIC_CODE) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) { finish(); return }
+        // "don't ask again": only the app's settings page can turn it on now
+        if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO))
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", packageName, null)))
+    }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) refresh() }
 
     /** The settings button is always there; its label says whether Bubble Keys is already the default. */
@@ -115,5 +142,9 @@ class SetupActivity : Activity() {
         resetBgBtn.visibility = if (Backgrounds.hasCustom(this)) View.VISIBLE else View.GONE
     }
 
-    private companion object { const val PICK_BG = 7 }
+    companion object {
+        const val ASK_MIC = "app.bubblekeys.ASK_MIC"
+        private const val PICK_BG = 7
+        private const val ASK_MIC_CODE = 8
+    }
 }

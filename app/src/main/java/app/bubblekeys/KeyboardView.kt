@@ -138,6 +138,22 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     /** The whole keyboard window's height: headroom, keys, and the system's strip below. The emoji panel matches it. */
     val fullHeight get() = headroom + bodyHeight + navInset
 
+    /** While dictating, the mic key shows filled in and ripples with the voice. */
+    var listening = false
+        set(on) { if (field != on) { field = on; relabel(); invalidate() } }
+
+    private var voicePulse = 1f
+
+    /** One loudness reading from the speech service: the mic drop pulses, louder voice, bigger pulse. */
+    fun voiceLevel(rmsDb: Float) {
+        val k = keys.firstOrNull { it.def.kind == Kind.MIC } ?: return
+        val level = ((rmsDb + 2f) / 12f).coerceIn(0f, 1f)
+        if (level < 0.12f) return
+        voicePulse = -voicePulse
+        k.stir(voicePulse * level * 2.6f)
+        invalidate()
+    }
+
     /** The glass background (photo or night, with beads), for the emoji panel to stand on. */
     val backdrop: Bitmap? get() = bg
 
@@ -308,6 +324,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         Kind.DELETE -> KeyLabel.Icon(Icons.Glyph.DELETE)
         Kind.ENTER -> enterLabel
         Kind.EMOJI -> KeyLabel.Icon(Icons.Glyph.SMILEY)
+        Kind.MIC -> KeyLabel.Icon(if (listening) Icons.Glyph.MIC_ON else Icons.Glyph.MIC)
         Kind.SPACE -> KeyLabel.Text("")
         Kind.SYMBOLS, Kind.LETTERS -> KeyLabel.Text(def.label)
     }

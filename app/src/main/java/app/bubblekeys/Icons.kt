@@ -6,7 +6,7 @@ import android.graphics.Path
 
 /** Key icons as strokes in a box from -u to u, so they never depend on a font having the glyph. */
 object Icons {
-    enum class Glyph { SHIFT, SHIFT_ONE, CAPS_LOCK, DELETE, ENTER, SEARCH, SEND, SMILEY }
+    enum class Glyph { SHIFT, SHIFT_ONE, CAPS_LOCK, DELETE, ENTER, SEARCH, SEND, SMILEY, MIC, MIC_ON }
 
     private val p = Path()
 
@@ -39,6 +39,17 @@ object Icons {
             Glyph.SEND -> {
                 p.moveTo(-0.8f * u, 0f); p.lineTo(0.75f * u, 0f)
                 p.moveTo(0.2f * u, -0.55f * u); p.lineTo(0.78f * u, 0f); p.lineTo(0.2f * u, 0.55f * u)
+            }
+            Glyph.MIC, Glyph.MIC_ON -> {
+                // listening: the head is filled in, the stand stays a line
+                if (g == Glyph.MIC_ON) {
+                    p.addRoundRect(-0.3f * u, -0.85f * u, 0.3f * u, 0.22f * u, 0.3f * u, 0.3f * u, Path.Direction.CW)
+                    val old = paint.style; paint.style = Paint.Style.FILL_AND_STROKE; c.drawPath(p, paint); paint.style = old
+                    p.rewind()
+                } else p.addRoundRect(-0.3f * u, -0.85f * u, 0.3f * u, 0.22f * u, 0.3f * u, 0.3f * u, Path.Direction.CW)
+                p.addArc(-0.56f * u, -0.45f * u, 0.56f * u, 0.47f * u, 0f, 180f)
+                p.moveTo(0f, 0.47f * u); p.lineTo(0f, 0.82f * u)
+                p.moveTo(-0.3f * u, 0.82f * u); p.lineTo(0.3f * u, 0.82f * u)
             }
             Glyph.SMILEY -> {
                 p.addCircle(0f, 0f, 0.82f * u, Path.Direction.CW)
