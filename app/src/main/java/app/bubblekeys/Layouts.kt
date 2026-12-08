@@ -1,6 +1,6 @@
 package app.bubblekeys
 
-enum class Kind { CHAR, SHIFT, DELETE, SYMBOLS, LETTERS, SPACE, ENTER, SWITCH_IME }
+enum class Kind { CHAR, SHIFT, DELETE, SYMBOLS, LETTERS, SPACE, ENTER, SWITCH_IME, EMOJI }
 
 data class KeyDef(val label: String, val kind: Kind = Kind.CHAR, val width: Float = 1f) {
     val isFunction get() = kind != Kind.CHAR
@@ -21,8 +21,9 @@ object Layouts {
         val keys = buildList {
             add(toggle)
             if (offerSwitch) add(KeyDef("globe", Kind.SWITCH_IME))
+            add(KeyDef("emoji", Kind.EMOJI))
             add(KeyDef(","))
-            add(KeyDef("space", Kind.SPACE, if (offerSwitch) 3.9f else 4.9f))
+            add(KeyDef("space", Kind.SPACE, if (offerSwitch) 2.9f else 3.9f))
             add(KeyDef("."))
             add(KeyDef("enter", Kind.ENTER, 1.45f))
         }

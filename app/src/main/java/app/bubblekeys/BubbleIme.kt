@@ -12,6 +12,9 @@ import android.view.inputmethod.EditorInfo
 class BubbleIme : InputMethodService(), KeyboardView.Listener {
 
     private var view: KeyboardView? = null
+    private var root: View? = null
+    private var glass: View? = null
+    private var emoji: EmojiPanel? = null
     private var sound: BloopSound? = null
 
     private var page = Page.LETTERS
@@ -21,6 +24,7 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
     override fun onCreate() {
         super.onCreate()
         sound = BloopSound(this)
+        Thread { Emojis.groups(this) }.start()   // read and check the emoji list before the first tap on the emoji key
     }
 
     override fun onDestroy() {
@@ -30,12 +34,34 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
 
     override fun onCreateInputView(): View {
         val kb = KeyboardView(this, this).also { view = it }
-        val glass = kb.glass ?: return kb
-        // the cached resting keyboard sits behind; the keyboard view on top shades only what moves
+        glass = kb.glass
+        val panel = EmojiPanel(this, kb, emojiListener).also { emoji = it; it.visibility = View.GONE }
+        // the cached resting keyboard sits behind; the keyboard view on top shades only what moves;
+        // the emoji panel takes the keys' place when open
         return android.widget.FrameLayout(this).apply {
-            addView(glass, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            glass?.let { addView(it, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
             addView(kb, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(panel, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }.also { root = it }
+    }
+
+    /** Swap the keys for the emoji panel and back. The keys stay laid out (INVISIBLE) so heights hold. */
+    private fun showEmoji(on: Boolean) {
+        val panel = emoji ?: return
+        if (on) panel.open()
+        panel.visibility = if (on) View.VISIBLE else View.GONE
+        view?.visibility = if (on) View.INVISIBLE else View.VISIBLE
+        glass?.visibility = if (on) View.INVISIBLE else View.VISIBLE
+    }
+
+    private val emojiListener = object : EmojiPanel.Listener {
+        override fun onEmoji(e: String) {
+            currentInputConnection?.commitText(e, 1)
+            if (shift == Shift.ONE) shift = Shift.OFF
+            autoCaps(); refresh()
         }
+        override fun onKey(def: KeyDef) = this@BubbleIme.onKey(def)
+        override fun onPressFeedback(def: KeyDef) = this@BubbleIme.onPressFeedback(def)
     }
 
     /** Landscape extract mode would hide the app behind a plain text box. */
@@ -48,6 +74,7 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
             else -> Page.LETTERS
         }
         shift = Shift.OFF
+        showEmoji(false)
         autoCaps()
         refresh()
         view?.refreshBackground()
@@ -62,14 +89,15 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         val v = view ?: return
-        if (!v.isShown) return
+        val r = root ?: return
+        if (!r.isShown) return   // the keys may be hidden behind the emoji panel; the frame holding both is what shows
         val loc = IntArray(2)
-        v.getLocationInWindow(loc)
+        r.getLocationInWindow(loc)
         val top = loc[1] + v.headroom
         outInsets.contentTopInsets = top
         outInsets.visibleTopInsets = top
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
-        outInsets.touchableRegion.set(0, top, v.width, loc[1] + v.height - v.navInset)   // the nav strip stays the system's
+        outInsets.touchableRegion.set(0, top, r.width, loc[1] + r.height - v.navInset)   // the nav strip stays the system's   // the nav strip stays the system's
     }
 
     // ---------------------------------------------------------------- keys
@@ -112,7 +140,8 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
                 lastShiftTap = now
             }
             Kind.SYMBOLS -> page = Page.SYMBOLS
-            Kind.LETTERS -> { page = Page.LETTERS; autoCaps() }
+            Kind.LETTERS -> { showEmoji(false); page = Page.LETTERS; autoCaps() }
+            Kind.EMOJI -> { showEmoji(true); return }
             Kind.SWITCH_IME -> { switchToNextInputMethod(false); return }
         }
         refresh()

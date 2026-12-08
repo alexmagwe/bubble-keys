@@ -48,7 +48,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         init { setLayerType(LAYER_TYPE_HARDWARE, null) }
         // exactly the keyboard's height, or a plain view would take the whole screen the IME offers
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) =
-            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), headroom + bodyHeight + navInset)
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), fullHeight)
         override fun onDraw(c: Canvas) {
             if (keys.isEmpty() || bg == null) return
             water.prepare(keys, atRest = true)
@@ -133,8 +133,14 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     // ---------------------------------------------------------------- layout
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), headroom + bodyHeight + navInset)
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), fullHeight)
     }
+
+    /** The whole keyboard window's height: headroom, keys, and the system's strip below. The emoji panel matches it. */
+    val fullHeight get() = headroom + bodyHeight + navInset
+
+    /** The glass background (photo or night, with beads), for the emoji panel to stand on. */
+    val backdrop: Bitmap? get() = bg
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         layoutKeys(w)
@@ -303,6 +309,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         Kind.DELETE -> KeyLabel.Icon(Icons.Glyph.DELETE)
         Kind.ENTER -> enterLabel
         Kind.SWITCH_IME -> KeyLabel.Icon(Icons.Glyph.GLOBE)
+        Kind.EMOJI -> KeyLabel.Icon(Icons.Glyph.SMILEY)
         Kind.SPACE -> KeyLabel.Text("")
         Kind.SYMBOLS, Kind.LETTERS -> KeyLabel.Text(def.label)
     }

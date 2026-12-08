@@ -6,7 +6,7 @@ import android.graphics.Path
 
 /** Key icons as strokes in a box from -u to u, so they never depend on a font having the glyph. */
 object Icons {
-    enum class Glyph { SHIFT, SHIFT_ONE, CAPS_LOCK, DELETE, ENTER, SEARCH, SEND, GLOBE }
+    enum class Glyph { SHIFT, SHIFT_ONE, CAPS_LOCK, DELETE, ENTER, SEARCH, SEND, GLOBE, SMILEY }
 
     private val p = Path()
 
@@ -44,6 +44,12 @@ object Icons {
                 p.addCircle(0f, 0f, 0.8f * u, Path.Direction.CW)
                 p.addOval(-0.35f * u, -0.8f * u, 0.35f * u, 0.8f * u, Path.Direction.CW)
                 p.moveTo(-0.8f * u, 0f); p.lineTo(0.8f * u, 0f)
+            }
+            Glyph.SMILEY -> {
+                p.addCircle(0f, 0f, 0.82f * u, Path.Direction.CW)
+                p.addCircle(-0.3f * u, -0.22f * u, 0.06f * u, Path.Direction.CW)
+                p.addCircle(0.3f * u, -0.22f * u, 0.06f * u, Path.Direction.CW)
+                p.addArc(-0.45f * u, -0.25f * u, 0.45f * u, 0.45f * u, 25f, 130f)
             }
         }
         val old = paint.style
