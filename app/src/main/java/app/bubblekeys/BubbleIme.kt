@@ -142,7 +142,6 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
             Kind.SYMBOLS -> page = Page.SYMBOLS
             Kind.LETTERS -> { showEmoji(false); page = Page.LETTERS; autoCaps() }
             Kind.EMOJI -> { showEmoji(true); return }
-            Kind.SWITCH_IME -> { switchToNextInputMethod(false); return }
         }
         refresh()
     }
@@ -179,6 +178,6 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun refresh() {
-        view?.configure(page, shift, enterLabel(), shouldOfferSwitchingToNextInputMethod())
+        view?.configure(page, shift, enterLabel())
     }
 }

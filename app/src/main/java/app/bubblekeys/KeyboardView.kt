@@ -69,10 +69,9 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
 
     private var page = Page.LETTERS
     private var shift = Shift.OFF
-    private var offerSwitch = false
     private var enterLabel: KeyLabel = KeyLabel.Icon(Icons.Glyph.ENTER)
 
-    private var rows: List<RowDef> = Layouts.rows(page, offerSwitch)
+    private var rows: List<RowDef> = Layouts.rows(page)
     private var keys: List<Droplet> = emptyList()
     private var rimShaders: Map<Droplet, Shader> = emptyMap()
     private var labels: Map<Droplet, KeyLabel> = emptyMap()
@@ -95,11 +94,11 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         }
     }
 
-    fun configure(page: Page, shift: Shift, enterLabel: KeyLabel, offerSwitch: Boolean) {
-        val relayout = page != this.page || offerSwitch != this.offerSwitch
-        this.page = page; this.shift = shift; this.enterLabel = enterLabel; this.offerSwitch = offerSwitch
+    fun configure(page: Page, shift: Shift, enterLabel: KeyLabel) {
+        val relayout = page != this.page
+        this.page = page; this.shift = shift; this.enterLabel = enterLabel
         if (relayout) {
-            rows = Layouts.rows(page, offerSwitch)
+            rows = Layouts.rows(page)
             releaseAll(commit = false)
             if (width > 0) layoutKeys(width)
             requestLayout()
@@ -308,7 +307,6 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         Kind.SHIFT -> KeyLabel.Icon(when (shift) { Shift.OFF -> Icons.Glyph.SHIFT; Shift.ONE -> Icons.Glyph.SHIFT_ONE; Shift.LOCK -> Icons.Glyph.CAPS_LOCK })
         Kind.DELETE -> KeyLabel.Icon(Icons.Glyph.DELETE)
         Kind.ENTER -> enterLabel
-        Kind.SWITCH_IME -> KeyLabel.Icon(Icons.Glyph.GLOBE)
         Kind.EMOJI -> KeyLabel.Icon(Icons.Glyph.SMILEY)
         Kind.SPACE -> KeyLabel.Text("")
         Kind.SYMBOLS, Kind.LETTERS -> KeyLabel.Text(def.label)
