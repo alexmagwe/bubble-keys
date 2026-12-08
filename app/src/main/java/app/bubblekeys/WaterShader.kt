@@ -101,7 +101,8 @@ class WaterShader private constructor(private val dp: Float, private val shader:
     fun fill(c: Canvas, l: Float, t: Float, r: Float, b: Float) = c.drawRect(l, t, r, b, paint)
 
     companion object {
-        const val MAX_KEYS = 44
+        /** Room for the largest page in [Layouts], so a new key can never fall off the end. */
+        val MAX_KEYS = Page.entries.maxOf { p -> Layouts.rows(p).sumOf { it.keys.size } }
 
         /** Null when the device can't build the shader; the caller keeps the Canvas painter. */
         fun create(dp: Float): WaterShader? = try {
