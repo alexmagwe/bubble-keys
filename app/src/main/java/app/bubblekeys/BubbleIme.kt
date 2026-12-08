@@ -171,6 +171,13 @@ class BubbleIme : InputMethodService(), KeyboardView.Listener {
         return true
     }
 
+    /** Holding the emoji key opens Bubble Keys' own page (background, keyboard settings). */
+    override fun onLongPress(def: KeyDef): Boolean {
+        if (def.kind != Kind.EMOJI) return false
+        startActivity(Intent(this, SetupActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return true
+    }
+
     // ---------------------------------------------------------------- voice
 
     private fun toggleDictation() {

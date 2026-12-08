@@ -27,6 +27,8 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     interface Listener {
         fun onKey(def: KeyDef)
         fun onPressFeedback(def: KeyDef)
+        /** A function key held down; true when it did something, and then the tap is dropped. */
+        fun onLongPress(def: KeyDef): Boolean
     }
 
     private val dp = resources.displayMetrics.density
@@ -347,6 +349,17 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         }
     }
 
+    /** One finger holding one function key; fires once, after [LONG_PRESS_MS]. */
+    private var longHeld: Droplet? = null
+    private var longFired: Droplet? = null
+    private val longPress = Runnable {
+        val k = longHeld ?: return@Runnable
+        if (listener.onLongPress(k.def)) {
+            longFired = k
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
+
     private fun keyAt(x: Float, y: Float): Droplet? {
         if (y < headroom || y > height - navInset) return null   // the system's button strip is not a key
         val band = rowBands.firstOrNull { y < it.second } ?: rowBands.lastOrNull() ?: return null
@@ -370,6 +383,7 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
                 val k = keyAt(e.getX(i), e.getY(i)) ?: continue
                 if (k !== cur) {           // slid onto a neighbour: it takes over, nothing typed yet
                     cur.release(); held[id] = k
+                    handler.removeCallbacks(longPress); longHeld = null
                     down(k, e.getX(i), e.getY(i), slide = true)
                 }
             }
@@ -393,6 +407,9 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         if (k.def.kind == Kind.DELETE) {
             listener.onKey(k.def)             // delete acts on touch, then repeats while held
             handler.postDelayed(repeatDelete, 420)
+        } else if (k.def.isFunction && !slide) {
+            longHeld = k; longFired = null
+            handler.postDelayed(longPress, LONG_PRESS_MS)
         }
         invalidate()
     }
@@ -401,9 +418,12 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
         val k = held.remove(id) ?: return
         k.release()
         handler.removeCallbacks(repeatDelete)
+        handler.removeCallbacks(longPress)
+        val consumed = longFired === k
+        longHeld = null; longFired = null
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_RELEASE)
         preview?.takeIf { it.key === k }?.poppedAt = SystemClock.uptimeMillis()
-        if (commit && k.def.kind != Kind.DELETE) listener.onKey(k.def)
+        if (commit && !consumed && k.def.kind != Kind.DELETE) listener.onKey(k.def)
         invalidate()
     }
 
@@ -428,6 +448,9 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         handler.removeCallbacks(repeatDelete)
+        handler.removeCallbacks(longPress); longHeld = null; longFired = null
         held.clear(); preview = null
     }
+
+    private companion object { const val LONG_PRESS_MS = 450L }
 }
