@@ -2,7 +2,17 @@
 
 An Android keyboard where every key is a drop of water. Press a key and it squashes under your finger, then wobbles back into shape. The keys bend the background behind them the way real water does.
 
-<!-- screenshots -->
+<p align="center">
+  <img src="docs/demo.gif" width="400" alt="Typing on Bubble Keys: each key squashes and springs back, with a preview bubble above">
+</p>
+
+<p align="center"><a href="docs/demo.mp4">Watch the full-quality video</a></p>
+
+<p align="center">
+  <img src="docs/keyboard.png" width="32%" alt="The letter keys as glass drops over a photo background">
+  <img src="docs/emoji.png" width="32%" alt="The emoji picker">
+  <img src="docs/settings.png" width="24%" alt="The Bubble Keys settings page">
+</p>
 
 ## What it does
 
